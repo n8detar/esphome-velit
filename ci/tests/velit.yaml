@@ -1,0 +1,79 @@
+# CI-only build check. Never flashed. Exercises every velit platform with both
+# device types (AC + heater hubs) and every optional sub-entity.
+esphome:
+  name: ci-velit
+  devices:
+    - id: ci_device
+      name: CI Velit
+
+esp32:
+  board: esp32dev
+  framework:
+    type: arduino
+
+logger:
+
+external_components:
+  - source:
+      type: local
+      path: ../../components
+    components: [velit]
+
+esp32_ble_tracker:
+
+ble_client:
+  - mac_address: 00:11:22:33:44:55
+    id: ac_ble
+  - mac_address: 00:11:22:33:44:66
+    id: heater_ble
+
+velit:
+  - id: velit_ac
+    ble_client_id: ac_ble
+    device_type: ac
+  - id: velit_heater
+    ble_client_id: heater_ble
+    device_type: heater
+
+climate:
+  - platform: velit
+    velit_id: velit_ac
+    name: AC
+    device_id: ci_device
+  - platform: velit
+    velit_id: velit_heater
+    name: Heater
+
+sensor:
+  - platform: velit
+    velit_id: velit_heater
+    ambient_temperature:
+      name: Heater Ambient Temperature
+    fault_code:
+      name: Heater Fault Code
+    altitude:
+      name: Heater Altitude
+
+text_sensor:
+  - platform: velit
+    velit_id: velit_ac
+    fault_text:
+      name: AC Fault Text
+
+switch:
+  - platform: velit
+    velit_id: velit_ac
+    swing:
+      name: AC Swing
+
+select:
+  - platform: velit
+    velit_id: velit_heater
+    operating_mode:
+      name: Heater Operating Mode
+
+number:
+  - platform: velit
+    velit_id: velit_heater
+    manual_fan_speed:
+      name: Heater Manual Fan Speed
