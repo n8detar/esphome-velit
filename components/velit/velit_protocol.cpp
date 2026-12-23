@@ -114,9 +114,11 @@ bool parse_ac_notification(const uint8_t *value, uint16_t length, VelitState &st
   switch (command) {
     case 0x01:
       state.power_on = data == 0x02;
+      state.power_known = true;
       break;
     case 0x02:
       state.ac_mode_code = data;
+      state.ac_mode_known = true;
       break;
     case 0x03: {
       const auto temp = decode_ac_temperature_c(data);
@@ -137,14 +139,17 @@ bool parse_ac_notification(const uint8_t *value, uint16_t length, VelitState &st
     }
     case 0x10:
       state.swing_on = data == 0x01;
+      state.swing_known = true;
       break;
     case 0x0B:
       state.fault_code = data;
+      state.fault_known = true;
       break;
     default:
       return false;
   }
 
+  state.data_frames++;
   return true;
 }
 
@@ -176,6 +181,8 @@ bool parse_heater_notification(
     }
     state.heater_other_state = value[17];
     state.power_on = state.heater_other_state != 0x00;
+    state.power_known = state.operating_mode_known = state.fault_known = true;
+    state.data_frames++;
     return true;
   }
 
@@ -188,6 +195,8 @@ bool parse_heater_notification(
     }
     state.altitude_ft = read_be_u16(value, 24, length);
     state.altitude_valid = true;
+    state.fault_known = true;
+    state.data_frames++;
     return true;
   }
 
