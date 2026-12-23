@@ -16,7 +16,7 @@ void VelitTextSensor::dump_config() {
 }
 
 void VelitTextSensor::on_velit_state(const VelitState &state) {
-  if (this->kind_ != TEXT_SENSOR_KIND_FAULT_TEXT) {
+  if (this->kind_ != TEXT_SENSOR_KIND_FAULT_TEXT || !state.fault_known) {
     return;
   }
 

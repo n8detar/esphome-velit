@@ -1,6 +1,5 @@
 #include "velit_protocol.h"
 
-#include <algorithm>
 #include <cmath>
 
 #include "esphome/core/helpers.h"
@@ -8,6 +7,9 @@
 namespace esphome::velit {
 
 namespace {
+
+// 0 means "not a speed we understand"; entities do not publish it.
+uint8_t decode_fan_speed(uint8_t raw) { return raw >= 1 && raw <= 5 ? raw : 0; }
 
 uint8_t low_byte_checksum(const std::vector<uint8_t> &frame) {
   uint32_t sum = 0;
@@ -112,9 +114,11 @@ bool parse_ac_notification(const uint8_t *value, uint16_t length, VelitState &st
   switch (command) {
     case 0x01:
       state.power_on = data == 0x02;
+      state.power_known = true;
       break;
     case 0x02:
       state.ac_mode_code = data;
+      state.ac_mode_known = true;
       break;
     case 0x03: {
       const auto temp = decode_ac_temperature_c(data);
@@ -124,7 +128,7 @@ bool parse_ac_notification(const uint8_t *value, uint16_t length, VelitState &st
       break;
     }
     case 0x04:
-      state.fan_speed = std::clamp<uint8_t>(data, 1, 5);
+      state.fan_speed = decode_fan_speed(data);
       break;
     case 0x07: {
       const auto temp = decode_ac_temperature_c(data);
@@ -135,14 +139,17 @@ bool parse_ac_notification(const uint8_t *value, uint16_t length, VelitState &st
     }
     case 0x10:
       state.swing_on = data == 0x01;
+      state.swing_known = true;
       break;
     case 0x0B:
       state.fault_code = data;
+      state.fault_known = true;
       break;
     default:
       return false;
   }
 
+  state.data_frames++;
   return true;
 }
 
@@ -167,13 +174,15 @@ bool parse_heater_notification(
     state.heater_operating_mode =
         value[14] == 0x01 ? HEATER_OPERATING_MODE_MANUAL
                           : HEATER_OPERATING_MODE_THERMOSTAT;
-    state.fan_speed = std::clamp<uint8_t>(value[15], 1, 5);
+    state.fan_speed = decode_fan_speed(value[15]);
     const auto target_temperature = decode_heater_target_temperature_c(value[16]);
     if (!std::isnan(target_temperature)) {
       state.target_temperature_c = target_temperature;
     }
     state.heater_other_state = value[17];
     state.power_on = state.heater_other_state != 0x00;
+    state.power_known = state.operating_mode_known = state.fault_known = true;
+    state.data_frames++;
     return true;
   }
 
@@ -186,6 +195,8 @@ bool parse_heater_notification(
     }
     state.altitude_ft = read_be_u16(value, 24, length);
     state.altitude_valid = true;
+    state.fault_known = true;
+    state.data_frames++;
     return true;
   }
 
@@ -235,7 +246,8 @@ const char *heater_fault_text(uint8_t code) {
     case 15:
       return "LIN Communication failure";
     default:
-      return "";
+      // A code missing from the table is still a fault; never show it as "no fault".
+      return "Unknown fault";
   }
 }
 

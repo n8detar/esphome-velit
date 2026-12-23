@@ -8,11 +8,14 @@
 #include <ctime>
 #include <string>
 
+#include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
 
 namespace esphome::velit {
 
 static const char *const TAG = "velit";
+// Heater polls every 1 s and AC every 6 s, so this is several missed polls.
+static constexpr uint32_t STALE_AFTER_MS = 30000;
 
 namespace {
 
@@ -133,8 +136,7 @@ uint32_t VelitHub::refresh_delay_ms_() const {
 void VelitHub::clear_queues_() {
   this->user_queue_.clear();
   this->poll_queue_.clear();
-  this->next_tx_at_ = 0;
-  this->pending_refresh_at_ = 0;
+  this->tx_wait_ms_ = 0;
   this->refresh_pending_ = false;
 }
 
@@ -142,6 +144,12 @@ void VelitHub::dispatch_state_() {
   for (auto *child : this->children_) {
     child->on_velit_state(this->state_);
   }
+}
+
+void VelitHub::invalidate_state_() {
+  this->data_fresh_ = false;
+  this->state_.invalidate();
+  this->dispatch_state_();
 }
 
 bool VelitHub::discover_characteristics_() {
@@ -178,6 +186,7 @@ bool VelitHub::write_frame_(const std::vector<uint8_t> &frame) {
     return false;
   }
 
+  ESP_LOGV(TAG, "TX %s", format_hex_pretty(frame).c_str());
   auto status = esp_ble_gattc_write_char(
       this->parent()->get_gattc_if(),
       this->parent()->get_conn_id(),
@@ -199,8 +208,21 @@ void VelitHub::enqueue_user_frame_(std::vector<uint8_t> frame) {
   this->user_queue_.push_back({std::move(frame)});
 }
 
+bool VelitHub::can_command_(VelitDeviceType type) const {
+  if (this->device_type_ != type) {
+    return false;
+  }
+  if (this->node_state != espbt::ClientState::ESTABLISHED) {
+    // Never hold commands for later: a delayed start would be unsafe.
+    ESP_LOGW(TAG, "Not connected, command ignored");
+    return false;
+  }
+  return true;
+}
+
 void VelitHub::schedule_refresh_(uint32_t delay_ms) {
-  this->pending_refresh_at_ = millis() + delay_ms;
+  this->refresh_requested_at_ = millis();
+  this->refresh_wait_ms_ = delay_ms;
   this->refresh_pending_ = true;
 }
 
@@ -256,7 +278,9 @@ void VelitHub::queue_connect_sync_() {
 }
 
 void VelitHub::handle_notification_(const uint8_t *value, uint16_t length) {
+  ESP_LOGV(TAG, "RX %s", format_hex_pretty(value, length).c_str());
   bool handled = false;
+  const uint32_t frames_before = this->state_.data_frames;
   if (this->device_type_ == DEVICE_TYPE_AC) {
     handled = parse_ac_notification(value, length, this->state_);
   } else {
@@ -264,6 +288,11 @@ void VelitHub::handle_notification_(const uint8_t *value, uint16_t length) {
   }
 
   if (handled) {
+    if (this->state_.data_frames != frames_before) {
+      this->last_data_at_ = millis();
+      this->data_fresh_ = true;
+      this->status_clear_warning();
+    }
     this->dispatch_state_();
   } else {
     ESP_LOGW(TAG, "[%s] Unhandled notification len=%u", this->parent()->address_str(), length);
@@ -279,26 +308,44 @@ void VelitHub::update() {
 
 void VelitHub::loop() {
   if (this->node_state != espbt::ClientState::ESTABLISHED) {
+    // Some teardown paths (BLE stack going down) change state without an event.
+    if (this->state_.connected) {
+      this->state_.connected = false;
+      this->clear_queues_();
+      this->status_set_warning();
+      this->invalidate_state_();
+    }
     return;
   }
 
   const auto now = millis();
 
-  if (this->refresh_pending_ && this->user_queue_.empty() && now >= this->pending_refresh_at_) {
+  if (this->data_fresh_ && now - this->last_data_at_ > STALE_AFTER_MS) {
+    ESP_LOGW(TAG, "[%s] No data for %u s, marking values unknown", this->parent()->address_str(),
+             static_cast<unsigned>(STALE_AFTER_MS / 1000));
+    this->status_set_warning();
+    this->invalidate_state_();
+  }
+
+  if (this->refresh_pending_ && this->user_queue_.empty() && now - this->refresh_requested_at_ >= this->refresh_wait_ms_) {
     this->refresh_pending_ = false;
     this->queue_full_sync_();
   }
 
-  if (now < this->next_tx_at_) {
+  if (now - this->last_tx_at_ < this->tx_wait_ms_) {
     return;
   }
 
   if (!this->user_queue_.empty()) {
-    const auto frame = this->user_queue_.front().data;
-    this->user_queue_.pop_front();
-    if (this->write_frame_(frame)) {
-      this->next_tx_at_ = now + this->tx_gap_ms_();
+    auto &frame = this->user_queue_.front();
+    if (this->write_frame_(frame.data)) {
+      this->user_queue_.pop_front();
+    } else if (++frame.failures >= 3) {
+      ESP_LOGE(TAG, "[%s] Giving up on a command after 3 failed writes", this->parent()->address_str());
+      this->user_queue_.pop_front();
     }
+    this->last_tx_at_ = now;
+    this->tx_wait_ms_ = this->tx_gap_ms_();
     return;
   }
 
@@ -306,7 +353,8 @@ void VelitHub::loop() {
     const auto frame = this->poll_queue_.front().data;
     this->poll_queue_.pop_front();
     if (this->write_frame_(frame)) {
-      this->next_tx_at_ = now + this->tx_gap_ms_();
+      this->last_tx_at_ = now;
+      this->tx_wait_ms_ = this->tx_gap_ms_();
     }
   }
 }
@@ -317,13 +365,14 @@ void VelitHub::gattc_event_handler(
     esp_ble_gattc_cb_param_t *param
 ) {
   switch (event) {
+    case ESP_GATTC_CLOSE_EVT:
     case ESP_GATTC_DISCONNECT_EVT:
       this->state_.connected = false;
       this->write_char_handle_ = 0;
       this->notify_char_handle_ = 0;
       this->clear_queues_();
       this->status_set_warning();
-      this->dispatch_state_();
+      this->invalidate_state_();
       break;
     case ESP_GATTC_SEARCH_CMPL_EVT:
       if (!this->discover_characteristics_()) {
@@ -331,12 +380,20 @@ void VelitHub::gattc_event_handler(
       }
       break;
     case ESP_GATTC_REG_FOR_NOTIFY_EVT:
-      if (param->reg_for_notify.handle == this->notify_char_handle_ &&
-          param->reg_for_notify.status == ESP_GATT_OK) {
+      if (param->reg_for_notify.handle != this->notify_char_handle_) {
+        break;
+      }
+      if (param->reg_for_notify.status != ESP_GATT_OK) {
+        ESP_LOGW(TAG, "[%s] Notify registration failed, status=%d", this->parent()->address_str(),
+                 param->reg_for_notify.status);
+        this->status_set_warning();
+      } else {
         this->node_state = espbt::ClientState::ESTABLISHED;
         this->state_.connected = true;
         this->status_clear_warning();
-        this->dispatch_state_();
+        // Start the silence timer now so a link that never answers also warns.
+        this->last_data_at_ = millis();
+        this->data_fresh_ = true;
         this->queue_connect_sync_();
       }
       break;
@@ -351,7 +408,7 @@ void VelitHub::gattc_event_handler(
 }
 
 bool VelitHub::set_ac_power(bool on) {
-  if (this->device_type_ != DEVICE_TYPE_AC) {
+  if (!this->can_command_(DEVICE_TYPE_AC)) {
     return false;
   }
   this->enqueue_user_frame_(build_ac_command(0x01, on ? 0x02 : 0x01));
@@ -360,7 +417,7 @@ bool VelitHub::set_ac_power(bool on) {
 }
 
 bool VelitHub::set_ac_mode(uint8_t mode_code) {
-  if (this->device_type_ != DEVICE_TYPE_AC) {
+  if (!this->can_command_(DEVICE_TYPE_AC)) {
     return false;
   }
   this->enqueue_user_frame_(build_ac_command(0x02, mode_code));
@@ -369,7 +426,7 @@ bool VelitHub::set_ac_mode(uint8_t mode_code) {
 }
 
 bool VelitHub::set_ac_target_temperature(float temperature_c) {
-  if (this->device_type_ != DEVICE_TYPE_AC) {
+  if (!this->can_command_(DEVICE_TYPE_AC)) {
     return false;
   }
   this->enqueue_user_frame_(build_ac_command(0x03, clamp_ac_temperature(temperature_c)));
@@ -378,7 +435,7 @@ bool VelitHub::set_ac_target_temperature(float temperature_c) {
 }
 
 bool VelitHub::set_ac_fan_speed(uint8_t fan_speed) {
-  if (this->device_type_ != DEVICE_TYPE_AC) {
+  if (!this->can_command_(DEVICE_TYPE_AC)) {
     return false;
   }
   this->enqueue_user_frame_(build_ac_command(0x04, clamp_fan_speed(fan_speed)));
@@ -387,7 +444,7 @@ bool VelitHub::set_ac_fan_speed(uint8_t fan_speed) {
 }
 
 bool VelitHub::set_ac_swing(bool on) {
-  if (this->device_type_ != DEVICE_TYPE_AC) {
+  if (!this->can_command_(DEVICE_TYPE_AC)) {
     return false;
   }
   this->enqueue_user_frame_(build_ac_command(0x10, on ? 0x01 : 0x02));
@@ -396,7 +453,7 @@ bool VelitHub::set_ac_swing(bool on) {
 }
 
 bool VelitHub::set_heater_power(bool on) {
-  if (this->device_type_ != DEVICE_TYPE_HEATER) {
+  if (!this->can_command_(DEVICE_TYPE_HEATER)) {
     return false;
   }
   if (on) {
@@ -411,7 +468,7 @@ bool VelitHub::set_heater_power(bool on) {
 }
 
 bool VelitHub::set_heater_operating_mode(HeaterOperatingMode mode) {
-  if (this->device_type_ != DEVICE_TYPE_HEATER) {
+  if (!this->can_command_(DEVICE_TYPE_HEATER)) {
     return false;
   }
   this->enqueue_user_frame_(build_heater_short_command(0x00, heater_mode_to_code(mode)));
@@ -420,7 +477,7 @@ bool VelitHub::set_heater_operating_mode(HeaterOperatingMode mode) {
 }
 
 bool VelitHub::set_heater_target_temperature(float temperature_c) {
-  if (this->device_type_ != DEVICE_TYPE_HEATER) {
+  if (!this->can_command_(DEVICE_TYPE_HEATER)) {
     return false;
   }
   this->enqueue_user_frame_(build_heater_short_command(
@@ -431,7 +488,7 @@ bool VelitHub::set_heater_target_temperature(float temperature_c) {
 }
 
 bool VelitHub::set_heater_manual_fan_speed(uint8_t fan_speed) {
-  if (this->device_type_ != DEVICE_TYPE_HEATER) {
+  if (!this->can_command_(DEVICE_TYPE_HEATER)) {
     return false;
   }
   this->enqueue_user_frame_(build_heater_short_command(0x07, clamp_fan_speed(fan_speed)));

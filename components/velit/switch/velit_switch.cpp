@@ -16,7 +16,7 @@ void VelitSwitch::dump_config() {
 
 void VelitSwitch::on_velit_state(const VelitState &state) {
   if (this->kind_ != SWITCH_KIND_SWING ||
-      this->parent_->get_device_type() != DEVICE_TYPE_AC) {
+      this->parent_->get_device_type() != DEVICE_TYPE_AC || !state.swing_known) {
     return;
   }
   this->publish_state(state.swing_on);

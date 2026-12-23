@@ -21,7 +21,11 @@ void VelitNumber::on_velit_state(const VelitState &state) {
       this->parent_->get_device_type() != DEVICE_TYPE_HEATER) {
     return;
   }
-  this->publish_state(state.fan_speed);
+  if (state.fan_speed != 0) {
+    this->publish_state(state.fan_speed);
+  } else if (this->has_state()) {
+    this->publish_state(NAN);
+  }
 }
 
 void VelitNumber::control(float value) {
