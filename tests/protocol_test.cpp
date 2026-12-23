@@ -60,5 +60,8 @@ int main() {
     const uint8_t short_ac[8] = {0x5A, 0x5A, 0x06, 0x01, 0x01, 0x02, 0x0D, 0x0A};
     CHECK(!parse_ac_notification(short_ac, sizeof(short_ac), s));
   }
+  CHECK(std::strcmp(heater_fault_text(0), "") == 0);
+  CHECK(std::strcmp(heater_fault_text(16), "Unknown fault") == 0);
+  CHECK(std::strcmp(heater_fault_text(255), "Unknown fault") == 0);
   return failures == 0 ? 0 : 1;
 }

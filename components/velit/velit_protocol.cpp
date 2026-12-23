@@ -235,7 +235,8 @@ const char *heater_fault_text(uint8_t code) {
     case 15:
       return "LIN Communication failure";
     default:
-      return "";
+      // A code missing from the table is still a fault; never show it as "no fault".
+      return "Unknown fault";
   }
 }
 
