@@ -63,6 +63,7 @@ class VelitHub : public ble_client::BLEClientNode,
  protected:
   struct TxFrame {
     std::vector<uint8_t> data;
+    uint8_t failures{0};
   };
 
   bool discover_characteristics_();
@@ -74,6 +75,7 @@ class VelitHub : public ble_client::BLEClientNode,
   void queue_full_sync_();
   void replace_poll_queue_(const std::vector<std::vector<uint8_t>> &frames);
   void enqueue_user_frame_(std::vector<uint8_t> frame);
+  bool can_command_(VelitDeviceType type) const;
   void schedule_refresh_(uint32_t delay_ms);
   void clear_queues_();
 
