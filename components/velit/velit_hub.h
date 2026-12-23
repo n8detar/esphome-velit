@@ -89,8 +89,10 @@ class VelitHub : public ble_client::BLEClientNode,
   VelitDeviceType device_type_{DEVICE_TYPE_AC};
   uint16_t write_char_handle_{0};
   uint16_t notify_char_handle_{0};
-  uint32_t next_tx_at_{0};
-  uint32_t pending_refresh_at_{0};
+  uint32_t last_tx_at_{0};
+  uint32_t tx_wait_ms_{0};
+  uint32_t refresh_requested_at_{0};
+  uint32_t refresh_wait_ms_{0};
   bool refresh_pending_{false};
   uint32_t last_data_at_{0};
   bool data_fresh_{false};

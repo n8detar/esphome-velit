@@ -135,8 +135,7 @@ uint32_t VelitHub::refresh_delay_ms_() const {
 void VelitHub::clear_queues_() {
   this->user_queue_.clear();
   this->poll_queue_.clear();
-  this->next_tx_at_ = 0;
-  this->pending_refresh_at_ = 0;
+  this->tx_wait_ms_ = 0;
   this->refresh_pending_ = false;
 }
 
@@ -220,7 +219,8 @@ bool VelitHub::can_command_(VelitDeviceType type) const {
 }
 
 void VelitHub::schedule_refresh_(uint32_t delay_ms) {
-  this->pending_refresh_at_ = millis() + delay_ms;
+  this->refresh_requested_at_ = millis();
+  this->refresh_wait_ms_ = delay_ms;
   this->refresh_pending_ = true;
 }
 
@@ -324,12 +324,12 @@ void VelitHub::loop() {
     this->invalidate_state_();
   }
 
-  if (this->refresh_pending_ && this->user_queue_.empty() && now >= this->pending_refresh_at_) {
+  if (this->refresh_pending_ && this->user_queue_.empty() && now - this->refresh_requested_at_ >= this->refresh_wait_ms_) {
     this->refresh_pending_ = false;
     this->queue_full_sync_();
   }
 
-  if (now < this->next_tx_at_) {
+  if (now - this->last_tx_at_ < this->tx_wait_ms_) {
     return;
   }
 
@@ -341,7 +341,8 @@ void VelitHub::loop() {
       ESP_LOGE(TAG, "[%s] Giving up on a command after 3 failed writes", this->parent()->address_str());
       this->user_queue_.pop_front();
     }
-    this->next_tx_at_ = now + this->tx_gap_ms_();
+    this->last_tx_at_ = now;
+    this->tx_wait_ms_ = this->tx_gap_ms_();
     return;
   }
 
@@ -349,7 +350,8 @@ void VelitHub::loop() {
     const auto frame = this->poll_queue_.front().data;
     this->poll_queue_.pop_front();
     if (this->write_frame_(frame)) {
-      this->next_tx_at_ = now + this->tx_gap_ms_();
+      this->last_tx_at_ = now;
+    this->tx_wait_ms_ = this->tx_gap_ms_();
     }
   }
 }
