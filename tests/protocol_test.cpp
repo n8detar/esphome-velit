@@ -63,5 +63,12 @@ int main() {
   CHECK(std::strcmp(heater_fault_text(0), "") == 0);
   CHECK(std::strcmp(heater_fault_text(16), "Unknown fault") == 0);
   CHECK(std::strcmp(heater_fault_text(255), "Unknown fault") == 0);
+  {
+    VelitState s;
+    auto f = heater_reply(22, 0x0A);
+    f[15] = 9;
+    CHECK(parse_heater_notification(f.data(), f.size(), s));
+    CHECK(s.fan_speed == 0);
+  }
   return failures == 0 ? 0 : 1;
 }
