@@ -354,7 +354,7 @@ void VelitHub::loop() {
     this->poll_queue_.pop_front();
     if (this->write_frame_(frame)) {
       this->last_tx_at_ = now;
-    this->tx_wait_ms_ = this->tx_gap_ms_();
+      this->tx_wait_ms_ = this->tx_gap_ms_();
     }
   }
 }
@@ -391,6 +391,9 @@ void VelitHub::gattc_event_handler(
         this->node_state = espbt::ClientState::ESTABLISHED;
         this->state_.connected = true;
         this->status_clear_warning();
+        // Start the silence timer now so a link that never answers also warns.
+        this->last_data_at_ = millis();
+        this->data_fresh_ = true;
         this->queue_connect_sync_();
       }
       break;
