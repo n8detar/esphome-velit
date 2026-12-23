@@ -8,6 +8,7 @@
 #include <ctime>
 #include <string>
 
+#include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
 
 namespace esphome::velit {
@@ -185,6 +186,7 @@ bool VelitHub::write_frame_(const std::vector<uint8_t> &frame) {
     return false;
   }
 
+  ESP_LOGV(TAG, "TX %s", format_hex_pretty(frame).c_str());
   auto status = esp_ble_gattc_write_char(
       this->parent()->get_gattc_if(),
       this->parent()->get_conn_id(),
@@ -276,6 +278,7 @@ void VelitHub::queue_connect_sync_() {
 }
 
 void VelitHub::handle_notification_(const uint8_t *value, uint16_t length) {
+  ESP_LOGV(TAG, "RX %s", format_hex_pretty(value, length).c_str());
   bool handled = false;
   const uint32_t frames_before = this->state_.data_frames;
   if (this->device_type_ == DEVICE_TYPE_AC) {
@@ -377,8 +380,14 @@ void VelitHub::gattc_event_handler(
       }
       break;
     case ESP_GATTC_REG_FOR_NOTIFY_EVT:
-      if (param->reg_for_notify.handle == this->notify_char_handle_ &&
-          param->reg_for_notify.status == ESP_GATT_OK) {
+      if (param->reg_for_notify.handle != this->notify_char_handle_) {
+        break;
+      }
+      if (param->reg_for_notify.status != ESP_GATT_OK) {
+        ESP_LOGW(TAG, "[%s] Notify registration failed, status=%d", this->parent()->address_str(),
+                 param->reg_for_notify.status);
+        this->status_set_warning();
+      } else {
         this->node_state = espbt::ClientState::ESTABLISHED;
         this->state_.connected = true;
         this->status_clear_warning();
