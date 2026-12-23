@@ -189,6 +189,8 @@ Full local validation examples are available in [`examples/ac.yaml`](examples/ac
 - Target temperature writes are sent in the Celsius-style range used by the Velit BLE protocol.
 - AC polling refreshes power, mode, target temperature, fan speed, ambient temperature, swing, and fault status.
 - Heater polling refreshes operating mode, fan speed, target temperature, ambient temperature, altitude, power state, and fault status.
+- Values are published only after the device reports them. After a disconnect, or 30 s without data, temperatures, altitude, fan speed and a "0" fault code become unknown. Climate mode and target, operating mode, swing, fault text and non-zero fault codes keep their last reported value because they cannot (or should not) be cleared.
+- Commands sent while disconnected are ignored with a log warning; they are never replayed later.
 - On reconnect, the component re-discovers BLE characteristics, re-subscribes to notifications, and resumes polling.
 
 ## Logging
