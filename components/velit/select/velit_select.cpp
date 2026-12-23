@@ -16,7 +16,7 @@ void VelitSelect::dump_config() {
 
 void VelitSelect::on_velit_state(const VelitState &state) {
   if (this->kind_ != SELECT_KIND_OPERATING_MODE ||
-      this->parent_->get_device_type() != DEVICE_TYPE_HEATER) {
+      this->parent_->get_device_type() != DEVICE_TYPE_HEATER || !state.operating_mode_known) {
     return;
   }
 

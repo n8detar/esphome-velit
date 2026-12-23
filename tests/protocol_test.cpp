@@ -70,5 +70,20 @@ int main() {
     CHECK(parse_heater_notification(f.data(), f.size(), s));
     CHECK(s.fan_speed == 0);
   }
+  {
+    VelitState s;
+    auto f = heater_reply(22, 0x0A);
+    f[14] = 0x01;
+    f[16] = 20;
+    CHECK(!s.power_known);
+    CHECK(parse_heater_notification(f.data(), f.size(), s));
+    CHECK(s.power_known && s.fault_known && s.operating_mode_known && s.data_frames == 1);
+    const auto ack = heater_reply(16, 0x02);
+    CHECK(parse_heater_notification(ack.data(), ack.size(), s));
+    CHECK(s.data_frames == 1);  // acknowledgements carry no data
+    s.invalidate();
+    CHECK(!s.power_known && !s.fault_known && std::isnan(s.target_temperature_c));
+    CHECK(s.heater_operating_mode == HEATER_OPERATING_MODE_MANUAL);
+  }
   return failures == 0 ? 0 : 1;
 }

@@ -13,6 +13,8 @@
 namespace esphome::velit {
 
 static const char *const TAG = "velit";
+// Heater polls every 1 s and AC every 6 s, so this is several missed polls.
+static constexpr uint32_t STALE_AFTER_MS = 30000;
 
 namespace {
 
@@ -144,6 +146,12 @@ void VelitHub::dispatch_state_() {
   }
 }
 
+void VelitHub::invalidate_state_() {
+  this->data_fresh_ = false;
+  this->state_.invalidate();
+  this->dispatch_state_();
+}
+
 bool VelitHub::discover_characteristics_() {
   auto *notify_chr = this->parent()->get_characteristic(VELIT_SERVICE_UUID, VELIT_NOTIFY_UUID);
   if (notify_chr == nullptr) {
@@ -257,6 +265,7 @@ void VelitHub::queue_connect_sync_() {
 
 void VelitHub::handle_notification_(const uint8_t *value, uint16_t length) {
   bool handled = false;
+  const uint32_t frames_before = this->state_.data_frames;
   if (this->device_type_ == DEVICE_TYPE_AC) {
     handled = parse_ac_notification(value, length, this->state_);
   } else {
@@ -264,6 +273,11 @@ void VelitHub::handle_notification_(const uint8_t *value, uint16_t length) {
   }
 
   if (handled) {
+    if (this->state_.data_frames != frames_before) {
+      this->last_data_at_ = millis();
+      this->data_fresh_ = true;
+      this->status_clear_warning();
+    }
     this->dispatch_state_();
   } else {
     ESP_LOGW(TAG, "[%s] Unhandled notification len=%u", this->parent()->address_str(), length);
@@ -279,10 +293,24 @@ void VelitHub::update() {
 
 void VelitHub::loop() {
   if (this->node_state != espbt::ClientState::ESTABLISHED) {
+    // Some teardown paths (BLE stack going down) change state without an event.
+    if (this->state_.connected) {
+      this->state_.connected = false;
+      this->clear_queues_();
+      this->status_set_warning();
+      this->invalidate_state_();
+    }
     return;
   }
 
   const auto now = millis();
+
+  if (this->data_fresh_ && now - this->last_data_at_ > STALE_AFTER_MS) {
+    ESP_LOGW(TAG, "[%s] No data for %u s, marking values unknown", this->parent()->address_str(),
+             static_cast<unsigned>(STALE_AFTER_MS / 1000));
+    this->status_set_warning();
+    this->invalidate_state_();
+  }
 
   if (this->refresh_pending_ && this->user_queue_.empty() && now >= this->pending_refresh_at_) {
     this->refresh_pending_ = false;
@@ -317,13 +345,14 @@ void VelitHub::gattc_event_handler(
     esp_ble_gattc_cb_param_t *param
 ) {
   switch (event) {
+    case ESP_GATTC_CLOSE_EVT:
     case ESP_GATTC_DISCONNECT_EVT:
       this->state_.connected = false;
       this->write_char_handle_ = 0;
       this->notify_char_handle_ = 0;
       this->clear_queues_();
       this->status_set_warning();
-      this->dispatch_state_();
+      this->invalidate_state_();
       break;
     case ESP_GATTC_SEARCH_CMPL_EVT:
       if (!this->discover_characteristics_()) {
@@ -336,7 +365,6 @@ void VelitHub::gattc_event_handler(
         this->node_state = espbt::ClientState::ESTABLISHED;
         this->state_.connected = true;
         this->status_clear_warning();
-        this->dispatch_state_();
         this->queue_connect_sync_();
       }
       break;

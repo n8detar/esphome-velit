@@ -67,6 +67,7 @@ class VelitHub : public ble_client::BLEClientNode,
 
   bool discover_characteristics_();
   void dispatch_state_();
+  void invalidate_state_();
   void handle_notification_(const uint8_t *value, uint16_t length);
   bool write_frame_(const std::vector<uint8_t> &frame);
   void queue_connect_sync_();
@@ -89,6 +90,8 @@ class VelitHub : public ble_client::BLEClientNode,
   uint32_t next_tx_at_{0};
   uint32_t pending_refresh_at_{0};
   bool refresh_pending_{false};
+  uint32_t last_data_at_{0};
+  bool data_fresh_{false};
 };
 
 }  // namespace esphome::velit

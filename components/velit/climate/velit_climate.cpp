@@ -2,6 +2,8 @@
 
 #ifdef USE_ESP32
 
+#include <cmath>
+
 #include "esphome/core/log.h"
 
 #include "../velit_hub.h"
@@ -86,20 +88,28 @@ uint8_t VelitClimate::ac_fan_mode_to_speed_(StringRef fan_mode) const {
 }
 
 void VelitClimate::on_velit_state(const VelitState &state) {
-  if (this->parent_->get_device_type() == DEVICE_TYPE_AC) {
-    this->mode = this->ac_mode_from_state_(state);
-    if (state.fan_speed >= 1 && state.fan_speed <= 5) {
-      this->set_custom_fan_mode_(AC_FAN_MODE_NAMES[state.fan_speed - 1]);
+  const bool is_ac = this->parent_->get_device_type() == DEVICE_TYPE_AC;
+  // ESPHome climate has no "unknown" mode, so mode, target and fan keep their last
+  // reported values when data is lost; only the current temperature is cleared.
+  const bool mode_known = state.power_known && (!is_ac || !state.power_on || state.ac_mode_known);
+  if (!mode_known && !this->has_state()) {
+    return;
+  }
+  if (mode_known) {
+    if (is_ac) {
+      this->mode = this->ac_mode_from_state_(state);
     } else {
-      this->clear_custom_fan_mode_();
+      this->mode = state.power_on ? climate::CLIMATE_MODE_HEAT : climate::CLIMATE_MODE_OFF;
     }
-  } else {
-    this->mode = state.power_on ? climate::CLIMATE_MODE_HEAT : climate::CLIMATE_MODE_OFF;
-    this->clear_custom_fan_mode_();
+  }
+  if (is_ac && state.fan_speed != 0) {
+    this->set_custom_fan_mode_(AC_FAN_MODE_NAMES[state.fan_speed - 1]);
   }
 
   this->current_temperature = state.current_temperature_c;
-  this->target_temperature = state.target_temperature_c;
+  if (!std::isnan(state.target_temperature_c)) {
+    this->target_temperature = state.target_temperature_c;
+  }
   this->publish_state();
 }
 
